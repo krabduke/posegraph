@@ -128,6 +128,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--trajectory", choices=("figure-eight", "corridor"),
                     default="figure-eight")
+    ap.add_argument("--drop-outliers", type=float, default=None, metavar="SIGMA",
+                    help="after a robust solve, drop edges above SIGMA and re-solve plainly")
     args = ap.parse_args()
 
     truth = (figure_eight(args.poses) if args.trajectory == "figure-eight"
@@ -173,6 +175,37 @@ def main() -> None:
         print("\n  With clean data every method agrees, which is the point:")
         print("  robustness costs nothing when there is nothing to be robust to.")
         print("  Run with --outliers 0.25 to see the difference.\n")
+
+    if args.drop_outliers is not None:
+        _drop_outlier_demo(truth, args.seed, args.drop_outliers,
+                           max(args.outliers, 0.25))
+
+
+def _drop_outlier_demo(truth: list[SE2], seed: int, sigma: float,
+                       outlier_fraction: float) -> None:
+    """Find the bad loop closures and take them out, then solve plainly.
+
+    A robust kernel bounds how much a wrong edge can pull. Identifying it and
+    removing it is stronger still: once the lie is gone, plain least squares is
+    the best estimator again.
+    """
+    graph, _guess, planted = build_problem(
+        truth, seed=seed, outlier_fraction=outlier_fraction)
+    graph.optimise(iterations=60, kernel=Kernel.HUBER, delta=1.0)
+    flagged = graph.outliers(sigma)
+    tagged = sum(1 for edge, _ in flagged if edge.tag == "outlier")
+
+    print(f"  {len(flagged)} edge(s) above {sigma:.1f} sigma after a robust solve,")
+    print(f"  {tagged} of them planted outliers (of {planted} planted).\n")
+
+    dropped = graph.drop_edges([edge for edge, _ in flagged])
+    report = graph.optimise(iterations=60, kernel=Kernel.NONE)
+    translation, rotation = graph.absolute_error(truth)
+    print(f"  {dropped} edge(s) dropped, re-solved plainly: "
+          f"{translation:.3f} m   {math.degrees(rotation):.2f} deg   "
+          f"(chi2 {report.initial_chi2:.3g} -> {report.final_chi2:.3g})")
+    print("  Dropping a measurement is a judgement, so the threshold suggests")
+    print("  and the operator decides.\n")
 
 
 if __name__ == "__main__":

@@ -441,3 +441,60 @@ def test_absolute_error_rejects_a_mismatched_trajectory():
     graph.add_pose(SE2.identity())
     with pytest.raises(ValueError, match="lengths differ"):
         graph.absolute_error([SE2.identity(), SE2.identity()])
+
+
+# ============================================================ outlier triage
+
+def test_outliers_flags_nothing_when_the_fit_is_clean():
+    truth = figure_eight(60)
+    graph, _guess, _ = build_problem(truth, seed=3, outlier_fraction=0.0)
+    graph.optimise(iterations=60, kernel=Kernel.HUBER, delta=1.0)
+    assert graph.outliers(6.0) == []
+
+
+def test_outliers_identifies_the_planted_lies():
+    truth = figure_eight(80)
+    graph, _guess, planted = build_problem(truth, seed=1, outlier_fraction=0.25)
+    assert planted > 0
+    graph.optimise(iterations=60, kernel=Kernel.HUBER, delta=1.0)
+
+    flagged = graph.outliers(5.0)
+    assert flagged, "the planted outliers should show up"
+    tagged = sum(1 for edge, _ in flagged if edge.tag == "outlier")
+    assert tagged >= len(flagged) - 1
+
+
+def test_outliers_are_sorted_worst_first():
+    truth = figure_eight(80)
+    graph, _guess, _ = build_problem(truth, seed=1, outlier_fraction=0.25)
+    graph.optimise(iterations=60, kernel=Kernel.HUBER, delta=1.0)
+    sigmas = [s for _, s in graph.outliers(3.0)]
+    assert sigmas == sorted(sigmas, reverse=True)
+
+
+def test_drop_edges_removes_and_counts():
+    truth = figure_eight(50)
+    graph, _guess, _ = build_problem(truth, seed=2, outlier_fraction=0.2)
+    graph.optimise(iterations=40, kernel=Kernel.HUBER, delta=1.0)
+
+    flagged = [edge for edge, _ in graph.outliers(4.0)]
+    before = len(graph.edges)
+    assert graph.drop_edges(flagged) == len(flagged)
+    assert len(graph.edges) == before - len(flagged)
+
+
+def test_removing_the_lies_beats_plain_least_squares():
+    truth = figure_eight(80)
+
+    naive, _guess, planted = build_problem(truth, seed=1, outlier_fraction=0.25)
+    assert planted > 0
+    naive.optimise(iterations=60, kernel=Kernel.NONE)
+    naive_error, _ = naive.absolute_error(truth)
+
+    triaged, _guess, _ = build_problem(truth, seed=1, outlier_fraction=0.25)
+    triaged.optimise(iterations=60, kernel=Kernel.HUBER, delta=1.0)
+    triaged.drop_edges([edge for edge, _ in triaged.outliers(5.0)])
+    triaged.optimise(iterations=60, kernel=Kernel.NONE)
+    triaged_error, _ = triaged.absolute_error(truth)
+
+    assert triaged_error < naive_error / 2

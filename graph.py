@@ -215,6 +215,32 @@ class PoseGraph:
             key=lambda pair: -pair[1],
         )
 
+    def outliers(self, sigma: float = 3.0) -> list[tuple[Edge, float]]:
+        """Edges further than `sigma` from where the graph says they should be.
+
+        The weighted squared residual is chi-squared with three degrees of
+        freedom, so its square root reads as a distance in sigma. A
+        place-recognition match that is wrong by sixty sigma is exactly what a
+        robust kernel exists to survive, and this is how you find *which* edge
+        it is rather than guessing. Worst first.
+        """
+        scored = [
+            (edge, math.sqrt(max(0.0, _weighted_norm(self.residual(edge), edge.information))))
+            for edge in self.edges
+        ]
+        return sorted((pair for pair in scored if pair[1] > sigma), key=lambda p: -p[1])
+
+    def drop_edges(self, edges: list[Edge]) -> int:
+        """Discard edges, for throwing away a loop closure you no longer trust.
+
+        Returns how many were removed. Deliberately manual: which measurement to
+        disbelieve is a judgement about the world, not something a residual
+        threshold should be trusted to make on its own.
+        """
+        before = len(self.edges)
+        self.edges = [e for e in self.edges if not any(e is d for d in edges)]
+        return before - len(self.edges)
+
     # ---- solving
     def optimise(self, iterations: int = 50, kernel: Kernel = Kernel.NONE,
                  delta: float = 1.0, tolerance: float = 1e-9,
